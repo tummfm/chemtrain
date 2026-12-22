@@ -1505,7 +1505,7 @@ class DataParallelTrainer(MLETrainerTemplate):
 
             try:
                 target_val_loss = self.val_target_losses[key][-1]
-            except IndexError or KeyError:
+            except (IndexError, KeyError):
                 target_val_loss = "N.A."
 
             log_str += (
