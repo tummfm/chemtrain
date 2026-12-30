@@ -134,7 +134,7 @@ def reweight_trajectory(traj, **targets):
         .. [#plumed] `<https://www.plumed.org/doc-v2.6/user-doc/html/_r_e_w_e_i_g_h_t__t_e_m_p__p_r_e_s_s.html>`_ # pylint: disable=line-too-long
 
     """
-    npt_ensemble = util.is_npt_ensemble(traj.sim_state[0])
+    npt_ensemble = util.is_npt_ensemble(traj.sim_state.sim_state)
     if not npt_ensemble:
         assert 'kT' in targets, 'For NVT, a "kT" target needs to be provided.'
     # Note: if temperature / pressure are supposed to remain constant and are
@@ -142,9 +142,12 @@ def reweight_trajectory(traj, **targets):
     # values. Hence, their contribution to reweighting cancels. This should
     # even be at no additional cost under jit as XLA should easily detect the
     # zero contribution. Same applies to combinations in the NPT ensemble.
-    target_kbt = targets.get('kT', traj.dynamic_kwargs['kT'])
+    reference = dynamic_statepoint(
+        traj.static_kwargs or {}, **(traj.dynamic_kwargs or {})
+    )
+    target_kbt = targets.get('kT', reference['kT'])
     target_beta = 1. / target_kbt
-    reference_betas = 1. / traj.dynamic_kwargs['kT']
+    reference_betas = 1. / reference['kT']
 
     # temperature reweighting
     if 'energy' not in traj.aux:
@@ -154,12 +157,12 @@ def reweight_trajectory(traj, **targets):
     exponents = -(target_beta - reference_betas) * traj.aux['energy']
 
     if npt_ensemble:  # correct for P * V
-        assert 'kbT' in targets or 'pressure' in targets, ('At least one target'
+        assert 'kT' in targets or 'pressure' in targets, ('At least one target'
                                                            ' needs to be given '
                                                            'for reweighting.')
-        target_press = targets.get('pressure', traj.dynamic_kwargs['pressure'])
+        target_press = targets.get('pressure', reference['pressure'])
         target_beta_p = target_beta * target_press
-        ref_beta_p = reference_betas * traj.dynamic_kwargs['pressure']
+        ref_beta_p = reference_betas * reference['pressure']
         volumes = observables.volumes(traj)
 
         # For constant p, reduces to -V * P_ref * (beta_target - beta_ref)
