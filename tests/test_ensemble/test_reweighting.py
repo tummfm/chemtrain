@@ -1,11 +1,15 @@
 """Tests for trajectory reweighting recovery."""
 
 from collections import namedtuple
+from functools import partial
 
+import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from chemtrain.ensemble import reweighting, sampling
+from jax_md_mod import custom_quantity
 
 
 class SimulationState(namedtuple("SimulationStateBase", "position")):
@@ -112,3 +116,67 @@ def test_safe_propagate_retries_the_wrapped_propagation():
 
     assert recompute_calls == [False, True]
     assert not result.overflow
+
+
+def test_reweight_nvt_temperature_gradient():
+    """At the reference temperature the response is Var(U) / kT**2."""
+    state = SimulationState(jnp.zeros((2, 3)))
+    energies = jnp.array([-3., -2., 1.])
+    traj = sampling.TrajectoryState(
+        sim_state=sampling.SimulatorState(sim_state=state, nbrs=None),
+        trajectory=SimulationState(jnp.zeros((3, 2, 3))),
+        static_kwargs={"kT": 2.},
+        aux={"energy": energies},
+    )
+
+    def mean_energy(kbt):
+        weights, _ = reweighting.reweight_trajectory(traj, kT=kbt)
+        return jnp.dot(weights, energies)
+
+    value, response = jax.jit(jax.value_and_grad(mean_energy))(2.)
+    np.testing.assert_allclose(value, energies.mean(), rtol=1e-6)
+    np.testing.assert_allclose(response, energies.var() / 4., rtol=1e-6)
+
+
+@pytest.mark.parametrize("targets", [
+    {"kT": 1.1}, {"pressure": 0.4}, {"kT": 1.1, "pressure": 0.4}
+])
+def test_reweight_npt_uses_snapshot_boxes(targets):
+    """Combine per-frame temperatures with constant pressure and changing boxes."""
+    NptState = namedtuple("NptState", "position reference_box box_position")
+    sides = np.array([1., 1.25, 1.5])
+    states = NptState(
+        jnp.zeros((3, 2, 3)), jnp.tile(jnp.eye(3), (3, 1, 1)),
+        jnp.log(jnp.asarray(sides)),
+    )
+    last = jax.tree.map(lambda x: x[-1], states)
+    kbt = np.array([0.9, 1., 1.1])
+    traj = sampling.TrajectoryState(
+        sim_state=sampling.SimulatorState(sim_state=last, nbrs=None),
+        trajectory=states,
+        static_kwargs={"pressure": 0.3},
+        dynamic_kwargs={"kT": jnp.asarray(kbt)},
+    )
+
+    # For this test the model energy is the square of the box side.
+    def energy_template(_):
+        def energy(position, box, **kwargs):
+            del position, kwargs
+            return box[0, 0] ** 2
+
+        return energy
+
+    energy = custom_quantity.energy_wrapper(energy_template)
+    pressure = custom_quantity.init_pressure(energy_template, include_kinetic=False)
+    quantities = {
+        "energy": partial(energy, neighbor=None),
+        "pressure": partial(pressure, neighbor=None),
+    }
+    aux = sampling.quantity_traj(traj, quantities, batch_size=2)
+    np.testing.assert_allclose(aux["energy"], sides**2, rtol=1e-6)
+    np.testing.assert_allclose(aux["pressure"], -2 / (3 * sides), rtol=1e-6)
+    weights, _ = reweighting.reweight_trajectory(traj.replace(aux=aux), **targets)
+    reference = (sides**2 + 0.3 * sides**3) / kbt
+    target = (sides**2 + targets.get("pressure", 0.3) * sides**3) / targets.get("kT", kbt)
+    expected = np.exp(reference - target)
+    np.testing.assert_allclose(weights, expected / expected.sum(), rtol=1e-6)

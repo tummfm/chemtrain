@@ -196,7 +196,7 @@ def quantity_multimap(*states: State,
         kwargs.update(constant_state_kwargs)
 
         # Add a masked neighbor list if masked and neighbor list are provided
-        if util.is_npt_ensemble(states):
+        if util.is_npt_ensemble(states[0]):
             box = simulate.npt_box(states[0])
             kwargs['box'] = box
 

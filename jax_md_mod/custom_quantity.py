@@ -189,13 +189,13 @@ def _dyn_box(reference_box, state, **kwargs):
     """Gets box dynamically from kwargs, if provided, otherwise defaults to
     reference. Ensures that a box is provided and deletes from kwargs.
     """
+    box = kwargs.pop('box', reference_box)
     # Get the dynamic box if simulation is in NPT ensemble
     if hasattr(state, 'box_position'):
         return simulate.npt_box(state), kwargs
     elif hasattr(state, 'box'):
         return state.box, kwargs
 
-    box = kwargs.pop('box', reference_box)
     assert box is not None, ('If no reference box is given, needs to be '
                              'given as kwarg "box".')
     return box, kwargs
